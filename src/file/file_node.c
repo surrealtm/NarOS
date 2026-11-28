@@ -6,14 +6,17 @@ typedef struct File_Node {
 
 static File_Node null_node = { .exists = false };
 
-File_Node *os_file_create(const Str8 path) {
+static File_Node *file_node_lookup(const Str8 path) {
     (void) path;
     return &null_node;
 }
 
+File_Node *os_file_create(const Str8 path) {
+    return file_node_lookup(path);
+}
+
 File_Node *os_file_find(const Str8 path) {
-    (void) path;
-    return &null_node;
+    return file_node_lookup(path);
 }
 
 b8 os_file_exists(const File_Node *node) {
