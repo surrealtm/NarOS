@@ -165,6 +165,7 @@ KERNEL_C_SOURCE_FILES=(
     "entry_point/entry_point.c"
     "file/file_mount.c"
     "file/file_node.c"
+    "file/naros_file_system.c"
     "hci/hci.c"
     "hci/uhci.c"
     "hci/xhci.c"
