@@ -14,6 +14,23 @@ typedef struct Naf_Chunk_Header {
     char path[NAF_CHUNK_PATH_CAPACITY];
 } PACKED_STRUCT Naf_Chunk_Header;
 
+typedef struct Write_Result {
+    b8 success;
+    u32 bytes_written;
+} Write_Result;
+
+typedef struct Read_Result {
+    b8 success;
+    Naf_Chunk_Header header;
+    u32 bytes_read;
+} Read_Result;
+
+static
+Naf_Chunk_Address resolve_chunk_address(const Block_Device *device, const Str8 path) {
+    (void) path;
+    return device->block_count - 1;
+}
+
 static
 Naf_Chunk_Header prepare_chunk_header(const Str8 path, const Str8 data) {
     assert(path.count <= NAF_CHUNK_PATH_CAPACITY, "The path for a Naf Chunk Header is too long.");
@@ -28,18 +45,36 @@ Naf_Chunk_Header prepare_chunk_header(const Str8 path, const Str8 data) {
 }
 
 static
-void write_chunk(const Block_Device *device, const Naf_Chunk_Address lba, const Naf_Chunk_Header header, const Str8 data) {
+Write_Result write_chunk(const Block_Device *device, const Naf_Chunk_Address address, const Naf_Chunk_Header header, const Str8 data) {
     assert((u32) data.count <= device->block_size_in_bytes - sizeof(Naf_Chunk_Header), "Trying to write too much data into a Naf Chunk");
     char buffer[device->block_size_in_bytes];
+    clear_memory(buffer, sizeof(buffer));
     copy_memory(&buffer[0], &header, sizeof(Naf_Chunk_Header));
     copy_memory(&buffer[sizeof(Naf_Chunk_Header)], data.data, data.count);
-    block_device_write(device, lba, buffer);
+    const b8 success = block_device_write(device, address, buffer);
+    return (Write_Result) { success, data.count };
 }
 
-b8 naf_write(const Block_Device *device, const Str8 path, const Str8 data) {
+static
+Read_Result read_chunk(const Block_Device *device, const Naf_Chunk_Address address, void *destination, const u32 capacity) {
+    char buffer[device->block_size_in_bytes];
+    const b8 success = block_device_read(device, address, buffer);
+    const Naf_Chunk_Header header = *(Naf_Chunk_Header *) buffer;
+    const u32 bytes_read = min(capacity, header.user_size_in_bytes);
+    copy_memory(destination, &buffer[sizeof(Naf_Chunk_Header)], bytes_read);
+    return (Read_Result) { success, header, bytes_read };
+}
+
+u32 naf_write(const Block_Device *device, const Str8 path, const Str8 data) {
+    const Naf_Chunk_Address address = resolve_chunk_address(device, path);
     const Naf_Chunk_Header header = prepare_chunk_header(path, data);
-    const Naf_Chunk_Address address = device->block_count - 1;
-    write_chunk(device, address, header, data);
-    return true;
+    const Write_Result result = write_chunk(device, address, header, data);
+    return result.success ? result.bytes_written : 0;
+}
+
+u32 naf_read(const Block_Device *device, const Str8 path, void *destination, const u32 capacity) {
+    const Naf_Chunk_Address address = resolve_chunk_address(device, path);
+    const Read_Result result = read_chunk(device, address, destination, capacity);
+    return result.success ? result.bytes_read : 0;
 }
 

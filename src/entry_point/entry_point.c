@@ -11,6 +11,7 @@
 #include "display/display_kernel.h"
 #include "input/input_kernel.h"
 #include "interrupt/interrupt.h"
+#include "file/naros_file_system.h"
 #include "pci/pci.h"
 #include "terminal/terminal.h"
 
