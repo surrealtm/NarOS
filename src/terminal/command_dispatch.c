@@ -214,7 +214,7 @@ s32 cmd_read(const Str8 file_path) {
     const Block_Device_Key key = { 'C' };
     const Block_Device *device = block_device_find(key);
 
-    if (!block_device_is_valid(device)) {
+    if (!block_device_is_valid(device) || !naf_initialize(device)) {
         error_fmt("No block device for %c could be found.\n", key.identifier);
         return CMD_FAILURE;
     }
@@ -251,7 +251,7 @@ s32 cmd_write(const Str8 path, const Str8 content) {
     const Block_Device_Key key = { 'C' };
     const Block_Device *device = block_device_find(key);
 
-    if (!block_device_is_valid(device)) {
+    if (!block_device_is_valid(device) || !naf_initialize(device)) {
         error_fmt("No block device for %c could be found.\n", key.identifier);
         return CMD_FAILURE;
     }
