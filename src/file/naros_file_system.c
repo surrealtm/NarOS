@@ -1,8 +1,10 @@
 #include "naros_file_system.h"
+#include "alloc/alloc_kernel.h"
 #include "block_device/block_device.h"
 
 #define NAF_CHUNK_ADDRESS_INVALID U32_MAX
 #define NAF_CHUNK_PATH_CAPACITY 32
+#define BITS_PER_BUCKET 32
 
 static const char NAF_ROOT_CHUNK_MAGIC[] = "naros_file_system";
 
@@ -18,6 +20,13 @@ typedef struct Naf_Chunk_Header {
     char path[NAF_CHUNK_PATH_CAPACITY];
 } PACKED_STRUCT Naf_Chunk_Header;
 
+typedef struct Naf_Block_Occupation {
+#if ENABLE_SANITY_CHECKS
+    u32 block_count;
+#endif
+    u32 *bits;
+} Naf_Block_Occupation;
+
 typedef struct Write_Result {
     b8 success;
     u32 bytes_written;
@@ -28,6 +37,32 @@ typedef struct Read_Result {
     Naf_Chunk_Header header;
     u32 bytes_read;
 } Read_Result;
+
+static inline
+void initialize_block_occupation(Naf_Block_Occupation *occupation, const u32 block_count) {
+    alloc_deallocate_region(occupation->bits);
+    const u32 bucket_count = block_count / BITS_PER_BUCKET;
+#if ENABLE_SANITY_CHECKS
+    occupation->block_count = block_count;
+#endif
+    occupation->bits = alloc_allocate_region(bucket_count * sizeof(u32));
+}
+
+static inline
+b8 query_block_occupation(const Naf_Block_Occupation *occupation, const Naf_Chunk_Address address) {
+    sanity_check(address < occupation->block_count, "Tried to access the naf block occupation out-of-bounds.");
+    const u32 bucket_idx = address / BITS_PER_BUCKET;
+    const u32 idx_in_bucket = address % BITS_PER_BUCKET;
+    return (occupation->bits[bucket_idx] & (1 << idx_in_bucket)) != 0;
+}
+
+static inline
+void update_block_occupation(Naf_Block_Occupation *occupation, const Naf_Chunk_Address address, const b8 occupied) {
+    sanity_check(address < occupation->block_count, "Tried to access the naf block occupation out-of-bounds.");
+    const u32 bucket_idx = address / BITS_PER_BUCKET;
+    const u32 idx_in_bucket = address % BITS_PER_BUCKET;
+    occupation->bits[bucket_idx] = (occupied << idx_in_bucket) | (occupation->bits[bucket_idx] & ~(1 << idx_in_bucket));
+}
 
 static
 Naf_Chunk_Address root_chunk_address(const Block_Device *device) {
@@ -114,6 +149,10 @@ Naf_Chunk_Address resolve_chunk_address(const Block_Device *device, const Str8 p
 // ---------------------------------------------------------------------------------------------------------------
 
 b8 naf_initialize(const Block_Device *device) {
+    // @Temporary
+    (void) initialize_block_occupation;
+    (void) query_block_occupation;
+    (void) update_block_occupation;
     const Read_Result result = read_root_chunk(device);
     if (result.success) return true;
 
