@@ -98,6 +98,7 @@ static s32 cmd_quit(void);
 static s32 cmd_version(void);
 static s32 cmd_help(void);
 static s32 cmd_block_devices(void);
+static s32 cmd_create(Str8);
 static s32 cmd_read(Str8);
 static s32 cmd_write(Str8, Str8);
 
@@ -132,6 +133,11 @@ s32 dispatch_block_devices(const Token *tokens) {
 }
 
 static
+s32 dispatch_create(const Token *tokens) {
+    return cmd_create(tokens[1].string);
+}
+
+static
 s32 dispatch_read(const Token *tokens) {
     return cmd_read(tokens[1].string);
 }
@@ -147,6 +153,7 @@ static Command commands[] = {
     { str8_lit(":version"), str8_lit("Prints the version of the kernel"), dispatch_version, COMMAND_NO_ARGS },
     { str8_lit(":help"),    str8_lit("Prints an overview of all available commands"), dispatch_help, COMMAND_NO_ARGS },
     { str8_lit(":block_devices"), str8_lit("Prints all connected block devices"), dispatch_block_devices, COMMAND_NO_ARGS },
+    { str8_lit(":create"),  str8_lit("Creates a new file under the given path"), dispatch_create, { { .name = str8_lit("Path"), .type = COMMAND_ARGUMENT_TYPE_String } } },
     { str8_lit(":read"),    str8_lit("Reads the last block of the connected block device"), dispatch_read, { { .name = str8_lit("Path"), .type = COMMAND_ARGUMENT_TYPE_String } } },
     { str8_lit(":write"),   str8_lit("Writes a string into the last block of the connected block device"), dispatch_write, { { .name = str8_lit("Path"), .type = COMMAND_ARGUMENT_TYPE_String }, { .name = str8_lit("Content"), .type = COMMAND_ARGUMENT_TYPE_String } } },
 };
@@ -209,6 +216,26 @@ s32 cmd_block_devices(void) {
 }
 
 static
+s32 cmd_create(const Str8 file_path) {
+    // This should be replaced by the file API...
+    const Block_Device_Key key = { 'C' };
+    const Block_Device *device = block_device_find(key);
+
+    if (!block_device_is_valid(device) || !naf_initialize(device)) {
+        error_fmt("No block device for %c could be found.\n", key.identifier);
+        return CMD_FAILURE;
+    }
+
+    if (!naf_create(device, file_path)) {
+        error_fmt("Failed to create the file '%s'.\n", file_path);
+        return CMD_FAILURE;
+    }
+
+    os_output_print(str8("Created the file '%s'.\n"), file_path);
+    return CMD_SUCCESS;
+}
+
+static
 s32 cmd_read(const Str8 file_path) {
     // This should be replaced by the file API...
     const Block_Device_Key key = { 'C' };
@@ -222,12 +249,13 @@ s32 cmd_read(const Str8 file_path) {
     // @Incomplete: The size in bytes of the file should be queried by the file system
     const s32 bytes_to_read = device->block_size_in_bytes;
     char buffer[bytes_to_read];
-    if (naf_read(device, file_path, buffer, sizeof(buffer)) < 1) {
+    const s32 bytes_read = naf_read(device, file_path, buffer, sizeof(buffer));
+    if (bytes_read < 1) {
         error_fmt("The file '%s' does not exist.\n", file_path);
         return CMD_FAILURE;
     }
 
-    const Str8 buffer_view = str8(buffer);
+    const Str8 buffer_view = (Str8) { buffer, bytes_read };
 
     s32 width, height;
     os_display_get_resolution(&width, &height);

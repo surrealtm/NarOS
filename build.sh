@@ -254,7 +254,10 @@ if [[ ${DEBUG_QEMU} == true || ${RUN_QEMU} == true ]]; then
     QEMU_USB_PARAMETERS+=" -device piix3-usb-uhci,id=uhci -device qemu-xhci,id=xhci"
 
     # Create a temporary file that QEMU can mount as the disk content
-    dd if=/dev/zero of=${HOST_PATH} bs=1M count=16 >/dev/null 2>&1
+    if [ ! -f "${HOST_PATH}" ]; then
+        echo "   + Creating a new host mount..."
+        dd if=/dev/zero of=${HOST_PATH} bs=1M count=16 >/dev/null 2>&1
+    fi
     QEMU_USB_PARAMETERS+=" -drive file=${HOST_PATH},format=raw,if=none,id=usbdisk -device usb-storage,drive=usbdisk"
 
     # Mount a virtual keyboard through USB
