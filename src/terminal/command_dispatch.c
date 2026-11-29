@@ -147,8 +147,8 @@ static Command commands[] = {
     { str8_lit(":version"), str8_lit("Prints the version of the kernel"), dispatch_version, COMMAND_NO_ARGS },
     { str8_lit(":help"),    str8_lit("Prints an overview of all available commands"), dispatch_help, COMMAND_NO_ARGS },
     { str8_lit(":block_devices"), str8_lit("Prints all connected block devices"), dispatch_block_devices, COMMAND_NO_ARGS },
-    { str8_lit(":read"),    str8_lit("Reads the last block of the connected block device"), dispatch_read, { { .name = str8_lit("Device"), .type = COMMAND_ARGUMENT_TYPE_String } } },
-    { str8_lit(":write"),   str8_lit("Writes a string into the last block of the connected block device"), dispatch_write, { { .name = str8_lit("Device"), .type = COMMAND_ARGUMENT_TYPE_String }, { .name = str8_lit("Content"), .type = COMMAND_ARGUMENT_TYPE_String } } },
+    { str8_lit(":read"),    str8_lit("Reads the last block of the connected block device"), dispatch_read, { { .name = str8_lit("Path"), .type = COMMAND_ARGUMENT_TYPE_String } } },
+    { str8_lit(":write"),   str8_lit("Writes a string into the last block of the connected block device"), dispatch_write, { { .name = str8_lit("Path"), .type = COMMAND_ARGUMENT_TYPE_String }, { .name = str8_lit("Content"), .type = COMMAND_ARGUMENT_TYPE_String } } },
 };
 
 
@@ -209,13 +209,9 @@ s32 cmd_block_devices(void) {
 }
 
 static
-s32 cmd_read(const Str8 device_identifier) {
-    if (device_identifier.count != 1) {
-        error_msg("Expected a single character as the device identifier.\n");
-        return CMD_FAILURE;
-    }
-
-    const Block_Device_Key key = { device_identifier.data[0] };
+s32 cmd_read(const Str8 file_path) {
+    // This should be replaced by the file API...
+    const Block_Device_Key key = { 'C' };
     const Block_Device *device = block_device_find(key);
 
     if (!block_device_is_valid(device)) {
@@ -223,9 +219,10 @@ s32 cmd_read(const Str8 device_identifier) {
         return CMD_FAILURE;
     }
 
+    // @Incomplete: The size in bytes of the file should be queried by the file system
     const s32 bytes_to_read = device->block_size_in_bytes;
     char buffer[bytes_to_read];
-    if (naf_read(device, str8("/test"), buffer, sizeof(buffer)) < 1) {
+    if (naf_read(device, file_path, buffer, sizeof(buffer)) < 1) {
         error_msg("Failed to read from the block device.\n");
         return CMD_FAILURE;
     }
@@ -249,13 +246,9 @@ s32 cmd_read(const Str8 device_identifier) {
 }
 
 static
-s32 cmd_write(const Str8 device_identifier, const Str8 content) {
-    if (device_identifier.count != 1) {
-        error_msg("Expected a single character as the device identifier.\n");
-        return CMD_FAILURE;
-    }
-
-    const Block_Device_Key key = { device_identifier.data[0] };
+s32 cmd_write(const Str8 path, const Str8 content) {
+    // This should be replaced by the file API...
+    const Block_Device_Key key = { 'C' };
     const Block_Device *device = block_device_find(key);
 
     if (!block_device_is_valid(device)) {
@@ -263,11 +256,12 @@ s32 cmd_write(const Str8 device_identifier, const Str8 content) {
         return CMD_FAILURE;
     }
 
-    if (naf_write(device, str8("/test"), content) < (u32) content.count) {
+    if (naf_write(device, path, content) < (u32) content.count) {
         error_msg("Failed to write to the naros file system.\n");
         return CMD_FAILURE;
     }
 
+    os_output_print(str8("Wrote %d bytes to file %s.\n"), content.count, path);
     return CMD_SUCCESS;
 }
 
