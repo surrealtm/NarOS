@@ -223,7 +223,7 @@ s32 cmd_read(const Str8 file_path) {
     const s32 bytes_to_read = device->block_size_in_bytes;
     char buffer[bytes_to_read];
     if (naf_read(device, file_path, buffer, sizeof(buffer)) < 1) {
-        error_msg("Failed to read from the block device.\n");
+        error_fmt("The file '%s' does not exist.\n", file_path);
         return CMD_FAILURE;
     }
 
@@ -246,7 +246,7 @@ s32 cmd_read(const Str8 file_path) {
 }
 
 static
-s32 cmd_write(const Str8 path, const Str8 content) {
+s32 cmd_write(const Str8 file_path, const Str8 content) {
     // This should be replaced by the file API...
     const Block_Device_Key key = { 'C' };
     const Block_Device *device = block_device_find(key);
@@ -256,12 +256,12 @@ s32 cmd_write(const Str8 path, const Str8 content) {
         return CMD_FAILURE;
     }
 
-    if (naf_write(device, path, content) < (u32) content.count) {
-        error_msg("Failed to write to the naros file system.\n");
+    if (naf_write(device, file_path, content) < (u32) content.count) {
+        error_fmt("Could not write to the file '%s'.\n", file_path);
         return CMD_FAILURE;
     }
 
-    os_output_print(str8("Wrote %d bytes to file %s.\n"), content.count, path);
+    os_output_print(str8("Wrote %d bytes to file '%s'.\n"), content.count, file_path);
     return CMD_SUCCESS;
 }
 
