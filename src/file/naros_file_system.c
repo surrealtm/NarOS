@@ -21,11 +21,15 @@ typedef struct Naf_Chunk_Header {
 } PACKED_STRUCT Naf_Chunk_Header;
 
 typedef struct Naf_Block_Occupation {
-#if ENABLE_SANITY_CHECKS
     u32 block_count;
-#endif
     u32 *bits;
 } Naf_Block_Occupation;
+
+typedef struct Naf_Block_Occupation_List {
+    struct Naf_Block_Occupation_List *next;
+    Naf_Block_Occupation occupation;
+    const Block_Device *device;
+} Naf_Block_Occupation_List;
 
 typedef struct Write_Result {
     b8 success;
@@ -38,22 +42,26 @@ typedef struct Read_Result {
     u32 bytes_read;
 } Read_Result;
 
+static Naf_Block_Occupation_List *first_occupation;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Block Occupation
+// ---------------------------------------------------------------------------------------------------------------
+
+static Naf_Chunk_Address root_chunk_address(const Block_Device *);
+static Read_Result read_chunk_header(const Block_Device *, const Naf_Chunk_Address);
+
 static inline
-void initialize_block_occupation(Naf_Block_Occupation *occupation, const u32 block_count) {
-    alloc_deallocate_region(occupation->bits);
-    const u32 bucket_count = block_count / BITS_PER_BUCKET;
-#if ENABLE_SANITY_CHECKS
-    occupation->block_count = block_count;
-#endif
-    occupation->bits = alloc_allocate_region(bucket_count * sizeof(u32));
+u32 bucket_count_for_block_count(const u32 block_count) {
+    return next_multiple(block_count, BITS_PER_BUCKET) / BITS_PER_BUCKET;
 }
 
 static inline
-b8 query_block_occupation(const Naf_Block_Occupation *occupation, const Naf_Chunk_Address address) {
-    sanity_check(address < occupation->block_count, "Tried to access the naf block occupation out-of-bounds.");
-    const u32 bucket_idx = address / BITS_PER_BUCKET;
-    const u32 idx_in_bucket = address % BITS_PER_BUCKET;
-    return (occupation->bits[bucket_idx] & (1 << idx_in_bucket)) != 0;
+void initialize_block_occupation(Naf_Block_Occupation *occupation, const u32 block_count) {
+    alloc_deallocate_region(occupation->bits);
+    const u32 bucket_count  = bucket_count_for_block_count(block_count);
+    occupation->block_count = block_count;
+    occupation->bits = alloc_allocate_region(bucket_count * sizeof(u32));
 }
 
 static inline
@@ -65,13 +73,65 @@ void update_block_occupation(Naf_Block_Occupation *occupation, const Naf_Chunk_A
 }
 
 static
+void fill_block_occupation(Naf_Block_Occupation *occupation, const Block_Device *device) {
+    Naf_Chunk_Address current_address = root_chunk_address(device);
+    while (current_address != NAF_CHUNK_ADDRESS_INVALID) {
+        update_block_occupation(occupation, current_address, true);
+
+        // @Incomplete: Walk multiple chunks per file
+        // @Incomplete: Walk the children of this file
+
+        const Read_Result current_chunk = read_chunk_header(device, current_address);
+        sanity_check(current_chunk.success, "Failed to read a chunk while filling the block occupation.");
+        current_address = current_chunk.header.next_file;
+    }
+}
+
+static
+Naf_Chunk_Address occupy_chunk(Naf_Block_Occupation *occupation) {
+    const u32 bucket_count = bucket_count_for_block_count(occupation->block_count);
+    for (s64 bucket_idx = bucket_count - 1; bucket_idx >= 0; --bucket_idx) {
+        const u32 inverted_bucket = ~occupation->bits[bucket_idx];
+        if (inverted_bucket == 0) continue;
+        const u32 idx_in_bucket = highest_bit_set(inverted_bucket);
+        const Naf_Chunk_Address address = (bucket_idx * BITS_PER_BUCKET) + idx_in_bucket;
+        update_block_occupation(occupation, address, true);
+        return address;
+    }
+
+    return NAF_CHUNK_ADDRESS_INVALID;
+}
+
+static
+Naf_Block_Occupation *lookup_occupation(const Block_Device *device) {
+    Naf_Block_Occupation_List *entry = first_occupation;
+
+    while (entry) {
+        if (entry->device == device) return &entry->occupation;
+    }
+
+    entry = alloc_allocate_region(sizeof(Naf_Block_Occupation_List));
+    ZERO_STRUCT(entry);
+    entry->next = first_occupation;
+    entry->device = device;
+    initialize_block_occupation(&entry->occupation, device->block_count);
+    fill_block_occupation(&entry->occupation, device);
+    first_occupation = entry;
+    return &entry->occupation;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Chunk API
+// ---------------------------------------------------------------------------------------------------------------
+
+static
 Naf_Chunk_Address root_chunk_address(const Block_Device *device) {
     return device->block_count - 1;
 }
 
 static
 Naf_Chunk_Header prepare_chunk_header(const Str8 path, const Str8 data) {
-    assert(path.count <= NAF_CHUNK_PATH_CAPACITY, "The path for a Naf Chunk Header is too long.");
+    sanity_check(path.count <= NAF_CHUNK_PATH_CAPACITY, "The path for a Naf Chunk Header is too long.");
     Naf_Chunk_Header header;
     header.next_file           = NAF_CHUNK_ADDRESS_INVALID;
     header.first_child_file    = NAF_CHUNK_ADDRESS_INVALID;
@@ -90,7 +150,7 @@ b8 chunk_matches_path(const Naf_Chunk_Header *header, const Str8 path) {
 static
 Write_Result write_chunk(const Block_Device *device, const Naf_Chunk_Address address, const Naf_Chunk_Header header, const Str8 data) {
     if (address == NAF_CHUNK_ADDRESS_INVALID) return (Write_Result) { .success = false };
-    assert((u32) data.count <= device->block_size_in_bytes - sizeof(Naf_Chunk_Header), "Trying to write too much data into a Naf Chunk");
+    sanity_check((u32) data.count <= device->block_size_in_bytes - sizeof(Naf_Chunk_Header), "Trying to write too much data into a Naf Chunk");
     char buffer[device->block_size_in_bytes];
     clear_memory(buffer, sizeof(buffer));
     copy_memory(&buffer[0], &header, sizeof(Naf_Chunk_Header));
@@ -133,10 +193,12 @@ Naf_Chunk_Address resolve_chunk_address(const Block_Device *device, const Str8 p
     const Read_Result root_chunk = read_root_chunk(device);
     if (!root_chunk.success) return NAF_CHUNK_ADDRESS_INVALID;
 
+    // @Incomplete: Resolve children of this file
+
     Naf_Chunk_Address current_address = root_chunk.header.first_child_file;
     while (current_address != NAF_CHUNK_ADDRESS_INVALID) {
         const Read_Result current_chunk = read_chunk_header(device, current_address);
-        assert(current_chunk.success, "Failed to read a chunk during path resolution.");
+        sanity_check(current_chunk.success, "Failed to read a chunk during path resolution.");
         if (chunk_matches_path(&current_chunk.header, path)) return current_address;
         current_address = current_chunk.header.next_file;
     }
@@ -149,19 +211,19 @@ Naf_Chunk_Address resolve_chunk_address(const Block_Device *device, const Str8 p
 // ---------------------------------------------------------------------------------------------------------------
 
 b8 naf_initialize(const Block_Device *device) {
-    // @Temporary
-    (void) initialize_block_occupation;
-    (void) query_block_occupation;
-    (void) update_block_occupation;
     const Read_Result result = read_root_chunk(device);
     if (result.success) return true;
 
     const Str8 data = str8("");
     const Naf_Chunk_Header root_header = prepare_chunk_header(str8(NAF_ROOT_CHUNK_MAGIC), data);
-    return write_chunk(device, root_chunk_address(device), root_header, data).success;
+    if (!write_chunk(device, root_chunk_address(device), root_header, data).success) return false;
+
+    lookup_occupation(device);
+    return true;
 }
 
 u32 naf_write(const Block_Device *device, const Str8 path, const Str8 data) {
+    // @Incomplete: Handle multiple chunks per file
     const Naf_Chunk_Address address = resolve_chunk_address(device, path);
     const Naf_Chunk_Header header = prepare_chunk_header(path, data);
     const Write_Result result = write_chunk(device, address, header, data);
@@ -169,6 +231,7 @@ u32 naf_write(const Block_Device *device, const Str8 path, const Str8 data) {
 }
 
 u32 naf_read(const Block_Device *device, const Str8 path, void *destination, const u32 capacity) {
+    // @Incomplete: Handle multiple chunks per file
     const Naf_Chunk_Address address = resolve_chunk_address(device, path);
     const Read_Result result = read_chunk(device, address, destination, capacity);
     return result.success ? result.bytes_read : 0;
