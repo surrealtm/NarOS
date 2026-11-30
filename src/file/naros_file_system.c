@@ -5,6 +5,7 @@
 
 #define NAF_CHUNK_ADDRESS_INVALID U32_MAX
 #define NAF_CHUNK_PATH_CAPACITY 32
+#define NAF_DELIMITER '/'
 #define BITS_PER_BUCKET 32
 
 static const char NAF_ROOT_CHUNK_MAGIC[] = "naros_file_system";
@@ -217,21 +218,78 @@ Read_Result read_root_chunk(const Block_Device *device) {
     return result;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Path Management
+// ---------------------------------------------------------------------------------------------------------------
+
+static
+Str8 next_component_from_path(Str8 *path) {
+    const s32 delimiter = str8_find_character(*path, NAF_DELIMITER);
+    if (delimiter == path->count) {
+        const Str8 component = *path;
+        *path = str8("");
+        return component;
+    }
+
+    const Str8 component = str8_substring(*path, 0, delimiter - 1);
+    *path = str8_substring(*path, delimiter + 1, path->count - 1);
+    return component;
+}
+
 static
 Naf_Chunk_Address resolve_chunk_address(const Block_Device *device, const Str8 path) {
-    const Read_Result root_chunk = read_root_chunk(device);
-    if (!root_chunk.success) return NAF_CHUNK_ADDRESS_INVALID;
+    if (path.count == 0 || path.data[0] != NAF_DELIMITER) return NAF_CHUNK_ADDRESS_INVALID;
 
-    // @Incomplete: Resolve children of this file
+    Naf_Chunk_Address current_address = root_chunk_address(device);
+    Str8 remaining_path = str8_substring(path, 1, path.count - 1); // Cut away the root delimiter
 
-    Naf_Chunk_Address current_address = root_chunk.header.first_child_file;
-    while (current_address != NAF_CHUNK_ADDRESS_INVALID) {
-        const Read_Result current_chunk = read_chunk_header(device, current_address);
-        sanity_check(current_chunk.success, "Failed to read a chunk during path resolution.");
-        if (chunk_matches_path(&current_chunk.header, path)) {
-            return current_address;
+    while (current_address != NAF_CHUNK_ADDRESS_INVALID && remaining_path.count > 0) {
+        const Str8 component = next_component_from_path(&remaining_path);
+
+        const Read_Result parent_chunk = read_chunk_header(device, current_address);
+        if (!parent_chunk.success) {
+            return NAF_CHUNK_ADDRESS_INVALID;
         }
-        current_address = current_chunk.header.next_file;
+
+        current_address = parent_chunk.header.first_child_file;
+
+        while (current_address != NAF_CHUNK_ADDRESS_INVALID) {
+            const Read_Result child_chunk = read_chunk_header(device, current_address);
+
+            if (!child_chunk.success) {
+                return NAF_CHUNK_ADDRESS_INVALID;
+            }
+
+            if (chunk_matches_path(&child_chunk.header, component)) {
+                // Found the chunk for this component, continue with the next component
+                break;
+            }
+
+            current_address = child_chunk.header.next_file;
+        }
+    }
+
+    return (current_address != NAF_CHUNK_ADDRESS_INVALID && remaining_path.count == 0) ? current_address : NAF_CHUNK_ADDRESS_INVALID;
+}
+
+static
+Naf_Chunk_Address create_single_file(const Block_Device *device, const Naf_Chunk_Address parent_address, const Str8 path) {
+    const Str8 data = str8("");
+
+    Read_Result parent_header = read_chunk_header(device, parent_address);
+    if (!parent_header.success) return false;
+
+    Naf_Block_Occupation *occupation = lookup_occupation(device);
+    const Naf_Chunk_Address address = occupy_chunk(occupation);
+    if (address == NAF_CHUNK_ADDRESS_INVALID) return false;
+
+    Naf_Chunk_Header header = prepare_chunk_header(path, data);
+    header.next_file = parent_header.header.first_child_file;
+    const Write_Result result = write_chunk(device, address, header, data);
+
+    if (result.success) {
+        parent_header.header.first_child_file = address;
+        return write_chunk_header(device, parent_address, parent_header.header).success ? address : NAF_CHUNK_ADDRESS_INVALID;
     }
 
     return NAF_CHUNK_ADDRESS_INVALID;
@@ -254,29 +312,22 @@ b8 naf_initialize(const Block_Device *device) {
 }
 
 b8 naf_create(const Block_Device *device, const Str8 path) {
-    if (resolve_chunk_address(device, path) != NAF_CHUNK_ADDRESS_INVALID) return false;
+    if (path.count == 0 || path.data[0] != NAF_DELIMITER) return false;
 
-    const Str8 data = str8("");
+    Naf_Chunk_Address parent_address = root_chunk_address(device);
+    Str8 remaining_path = str8_substring(path, 1, path.count - 1);
 
-    // @Incomplete: Handle multiple levels in the path
-    const Naf_Chunk_Address parent_address = root_chunk_address(device);
-    Read_Result parent_header = read_chunk_header(device, parent_address);
-    if (!parent_header.success) return false;
+    while (parent_address != NAF_CHUNK_ADDRESS_INVALID && remaining_path.count > 0) {
+        const Str8 component = next_component_from_path(&remaining_path);
+        Naf_Chunk_Address component_address = resolve_chunk_address(device, component);
+        if (component_address == NAF_CHUNK_ADDRESS_INVALID) {
+            component_address = create_single_file(device, parent_address, component);
+        }
 
-    Naf_Block_Occupation *occupation = lookup_occupation(device);
-    const Naf_Chunk_Address address = occupy_chunk(occupation);
-    if (address == NAF_CHUNK_ADDRESS_INVALID) return false;
-
-    Naf_Chunk_Header header = prepare_chunk_header(path, data);
-    header.next_file = parent_header.header.first_child_file;
-    const Write_Result result = write_chunk(device, address, header, data);
-
-    if (result.success) {
-        parent_header.header.first_child_file = address;
-        return write_chunk_header(device, parent_address, parent_header.header).success;
+        parent_address = component_address;
     }
 
-    return false;
+    return parent_address != NAF_CHUNK_ADDRESS_INVALID && remaining_path.count == 0;
 }
 
 u32 naf_write(const Block_Device *device, const Str8 path, const Str8 data) {
