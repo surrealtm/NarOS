@@ -134,18 +134,32 @@ halt:
 
 load_kernel_from_disk:
     pusha
-    mov ah, 0x2 ; Read Mode
-    mov al, KERNEL_SECTOR_COUNT ; Number of sectors to read
-    mov bx, KERNEL_OFFSET ; Target offset into which to read
-    mov cl, 0x02 ; Start sector (sector 1 is the boot sector)
-    mov ch, 0x00 ; Cylinder 0
+    push ds
+    push es
+    ; Prepare the disk address packet
+    sub sp, 0x12
+    mov di, sp
+    mov byte  [ss:di + 0x00], 0x10 ; Size of the packet
+    mov byte  [ss:di + 0x01], 0x0  ; Always 0
+    mov word  [ss:di + 0x02], KERNEL_SECTOR_COUNT ; Number of sectors to transfer
+    mov word  [ss:di + 0x04], KERNEL_OFFSET ; Target buffer offset
+    mov word  [ss:di + 0x06], 0x0 ; Target buffer segment
+    mov dword [ss:di + 0x08], KERNEL_FIRST_SECTOR ; LBA of the sector to read from disk
+    mov dword [ss:di + 0x0c], 0x0 ; Upper bits of the sector to read from disk
+.read_batch:
+    ; Read a batch of sectors into memory
     mov dl, [BOOT_DRIVE] ; Source drive identifier
-    mov dh, 0x00 ; Head 0
+    mov ax, ss
+    mov ds, ax ; Read the DAP from the stack segment
+    mov si, di ; Address of the disk address packet
+    mov ah, 0x42 ; Extended Read Mode
     int 0x13
     jc .error ; If the carry bit is set, the loading has failed
+.done:
     xor ax, ax
-    mov ds, ax
-    mov es, ax
+    add sp, 0x12
+    pop es
+    pop ds
     popa
     ret
 .error:
@@ -220,6 +234,7 @@ DATA_SEGMENT equ gdt_data - gdt_start
 ; ----------------------------------------------------------------------------------------------------------------
 STACK_POINTER    equ 0x90000 ; Set up the stack pointer below the VGA/firmware aperture
 KERNEL_OFFSET    equ 0x8000 ; The linker script declares the start of the .text section at this offset
+KERNEL_FIRST_SECTOR equ 0x1 ; The first segment is the boot loader, the second one starts the kernel
 VGA_DISPLAY_MODE equ 0x2 ; According to https://www.ctyme.com/intr/rb-0069.htm#Table10
 DYNAMIC_MEMORY_REGION_LOW  dd 0x0
 DYNAMIC_MEMORY_REGION_HIGH dd 0x0
