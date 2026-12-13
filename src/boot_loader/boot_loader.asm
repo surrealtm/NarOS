@@ -136,17 +136,30 @@ load_kernel_from_disk:
     pusha
     push ds
     push es
-    ; Prepare the disk address packet
     sub sp, 0x12
     mov di, sp
+    ; Disk Address Packet
     mov byte  [ss:di + 0x00], 0x10 ; Size of the packet
     mov byte  [ss:di + 0x01], 0x0  ; Always 0
-    mov word  [ss:di + 0x02], KERNEL_SECTOR_COUNT ; Number of sectors to transfer
-    mov word  [ss:di + 0x04], KERNEL_OFFSET ; Target buffer offset
-    mov word  [ss:di + 0x06], 0x0 ; Target buffer segment
+    mov word  [ss:di + 0x02], 0x0 ; Number of sectors to transfer
+    mov word  [ss:di + 0x04], 0x000 ; Destination segment
+    mov word  [ss:di + 0x06], 0x800 ; Destination offset
     mov dword [ss:di + 0x08], KERNEL_FIRST_SECTOR ; LBA of the sector to read from disk
     mov dword [ss:di + 0x0c], 0x0 ; Upper bits of the sector to read from disk
+    ; Stack Variables
+    mov word  [ss:di + 0x10], KERNEL_SECTOR_COUNT ; Remaining number of sectors to transfer
 .read_batch:
+    ; Calculate the batch size as the minimum between the remaining sector count and 64
+    mov ax, [ss:di + 0x10]
+    cmp ax, 64
+    jbe .under_64
+    mov ax, 64
+.under_64:
+    cmp ax, 0
+    jbe .done
+    ; Adjust the sector count variables
+    mov word [ss:di + 0x02], ax
+    sub word [ss:di + 0x10], ax
     ; Read a batch of sectors into memory
     mov dl, [BOOT_DRIVE] ; Source drive identifier
     mov ax, ss
@@ -155,6 +168,12 @@ load_kernel_from_disk:
     mov ah, 0x42 ; Extended Read Mode
     int 0x13
     jc .error ; If the carry bit is set, the loading has failed
+    ; Adjust the target offset and source sector based on the number of sectors that were read
+    mov ax, [ss:di + 0x02]
+    add word [ss:di + 0x08], ax
+    shl ax, 5
+    add word [ss:di + 0x06], ax
+    jmp .read_batch
 .done:
     xor ax, ax
     add sp, 0x12
@@ -194,7 +213,7 @@ invoke_kernel:
     mov dword [esp + 0x8], eax
     mov eax, dword [DYNAMIC_MEMORY_REGION_HIGH]
     mov dword [esp + 0xc], eax
-    call KERNEL_OFFSET
+    call 0x8000 ; Hardcoded address into which load_kernel_from_disk has written
     call halt ; We don't expect the kernel to ever return, but just to be sure...
 [bits 16]
 
@@ -232,8 +251,7 @@ DATA_SEGMENT equ gdt_data - gdt_start
 ; ----------------------------------------------------------------------------------------------------------------
 ; Data Declarations
 ; ----------------------------------------------------------------------------------------------------------------
-STACK_POINTER    equ 0x90000 ; Set up the stack pointer below the VGA/firmware aperture
-KERNEL_OFFSET    equ 0x8000 ; The linker script declares the start of the .text section at this offset
+STACK_POINTER equ 0x90000 ; Set up the stack pointer below the VGA/firmware aperture
 KERNEL_FIRST_SECTOR equ 0x1 ; The first segment is the boot loader, the second one starts the kernel
 VGA_DISPLAY_MODE equ 0x2 ; According to https://www.ctyme.com/intr/rb-0069.htm#Table10
 DYNAMIC_MEMORY_REGION_LOW  dd 0x0
